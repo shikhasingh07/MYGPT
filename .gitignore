@@ -10,3 +10,7 @@ __pycache__/
 
 # Mac
 .DS_Store
+
+# Meri personal learning files (push nahi karne)
+01-pytorch-basics/
+02-ai-ml-diagrams/
