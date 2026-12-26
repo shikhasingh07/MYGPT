@@ -7,6 +7,9 @@ Python se shuru karke AI/ML aur GPT tak seekhne ka mera safar. Har folder ek top
 | Folder | Kya hai |
 |---|---|
 | [00-python-basics](00-python-basics) | Python basics: variables, lists/dicts, functions, classes |
+| [01-pytorch-basics](01-pytorch-basics) | PyTorch basics: tensors, indexing/slicing, operations, shapes, autograd |
+| [02-ai-ml-diagrams](02-ai-ml-diagrams) | Diagrams (HTML): GPT flow, learning roadmap, projects roadmap |
+| [03-to-do](03-to-do) | Python practice: chhota to-do app (abhi shuru kiya hai) |
 | [MYGPT](MYGPT) | GPT ko scratch se banana, Andrej Karpathy ke "Let's build GPT: from scratch, in code, spelled out" video ko follow karke |
 
 ## MYGPT
