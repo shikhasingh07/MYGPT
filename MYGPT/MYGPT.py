@@ -1,50 +1,95 @@
+# =====================================================================
+# MYGPT : GPT ko scratch se banana (Karpathy ke "Let's build GPT" video se)
+# Dataset: Tiny Shakespeare (character-level)
+#
+# File ka plan:
+#   1. Settings (hyperparameters)
+#   2. Data load karna + tokenizer (text <-> numbers)
+#   3. Train / validation split
+#   4. Batches banana (get_batch)
+#   5. Model (Bigram + position embedding)
+#   6. Training loop + loss napna
+#   7. Self-attention ke experiments (xbow, key, query, value)
+# =====================================================================
+
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
 
-# reading my data set 
+# ---------------------------------------------------------------------
+# 1. Settings (hyperparameters) : ek hi jagah, yahin se badlo
+# ---------------------------------------------------------------------
+batch_size = 32       # ek saath kitne alag-alag tukde (sequences) train karne hain
+block_size = 8        # context length: model max kitne pichhle characters dekh sakta hai
+max_iters = 10000     # training ke kitne steps
+eval_iters = 300      # loss napne ke liye kitne batches ka average lena hai
+learning_rate = 1e-3  # model ke numbers ek step mein kitna badlein
+device = 'cuda' if torch.cuda.is_available() else 'cpu'   # GPU ho toh GPU, warna CPU
+n_embd=32             # har character ke liye kitne numbers (embedding size)
+
+# ---------------------------------------------------------------------
+# 2. Data load karna
+# ---------------------------------------------------------------------
+# input.txt mein poora Shakespeare text hai
 with open('input.txt' , 'r' , encoding='utf-8') as f:
     txt = f.read()
 
-# sorting & puting in map -> why because set ka koi order nahi hota hai 
+# ---------------------------------------------------------------------
+# Vocabulary + Tokenizer
+# ---------------------------------------------------------------------
+# text mein jitne unique characters hain unko sorted list mein rakho
+# sorted isliye: set ka koi order nahi hota, sort karne se mapping har baar same rehti hai
 chars = sorted(list(set(txt)))
-vocab_size = len(chars)
+vocab_size = len(chars)   # 65
 
-# mapping 
-stoi = {ch : i for i,ch in enumerate(chars)}
-itos = { i : ch for i,ch in enumerate(chars)}
-encode = lambda s: [stoi[c] for c in s]
-decode = lambda l: ''.join([itos[i] for i in l])
+# mapping: character <-> number
+stoi = {ch : i for i,ch in enumerate(chars)}   # string to integer  ('a' -> 39)
+itos = { i : ch for i,ch in enumerate(chars)}  # integer to string  (39 -> 'a')
+encode = lambda s: [stoi[c] for c in s]        # text -> numbers ki list
+decode = lambda l: ''.join([itos[i] for i in l])   # numbers ki list -> text
 
-# from pytorch
-data = torch.tensor(encode(txt) , dtype=torch.long)
+# poore text ko numbers mein badalkar ek PyTorch tensor banao
+data = torch.tensor(encode(txt) , dtype=torch.long)   # long = integers (embedding ko yahi chahiye)
 
-# train and validation 
-n = int(0.9*len(data)) 
+# ---------------------------------------------------------------------
+# 3. Train aur validation split
+# ---------------------------------------------------------------------
+# pehla 90% train (model isse seekhta hai), baaki 10% validation (model ne ye nahi dekha)
+# shuffle nahi kiya, kyunki text ka order (kahani) bigadna nahi hai
+n = int(0.9*len(data))
 train_data = data[:n]
 val_data = data[n:]
 
-block_size = 8; 
+
 train_data[:block_size+1]
 
+# ---------------------------------------------------------------------
+# x aur y ka idea (sirf samajhne ke liye, model ise use nahi karta)
+# ---------------------------------------------------------------------
+# x = input (8 characters), y = target (x ek position aage)
+# y ka har number x ke us number ka "agla character" hai
 x = train_data[:block_size]
 y = train_data[1:block_size+1]
 for t in range(block_size):
-    context = x[:t+1]
-    target = y[t]
+    context = x[:t+1]     # ab tak jo dikha (1 character, phir 2, ... phir 8)
+    target = y[t]         # agla character jo batana hai
 
 
-# indepent squence 
-torch.manual_seed(1337)
-batch_size = 4 
-block_size = 8
+# ---------------------------------------------------------------------
+# 4. Batches banana
+# ---------------------------------------------------------------------
+torch.manual_seed(1337)   # har run mein same random numbers aayein
 
-def get_batch(split): 
+def get_batch(split):
+    # split 'train' ho ya 'val', us hisaab se data chuno
     data = train_data if split == 'train' else val_data
+    # batch_size random jagahen chuno jahan se tukde kaatne hain
     ix = torch.randint(len(data) - block_size , (batch_size,))
+    # x: block_size characters ke tukde, ek ke upar ek (stack)
     x = torch.stack([data[i:i + block_size] for i in ix])
+    # y: wahi tukde ek position aage (target = agla character)
     y = torch.stack([data[i+1:i+block_size+1] for i in ix])
-    return x, y
+    return x, y   # dono ka shape (batch_size, block_size)
 
 xb , yb = get_batch('train')
 
@@ -53,50 +98,70 @@ print(xb)
 print(yb)
 
 
-# language modal
+# ---------------------------------------------------------------------
+# 5. Model
+# ---------------------------------------------------------------------
 class BigramLanguageModel(nn.Module):
 
-    def __init__(self, vocab_size):
+    def __init__(self):
         super().__init__()
-        self.token_embedding_table = nn.Embedding(vocab_size, vocab_size)
+        # har character ke liye n_embd numbers ki ek row (lookup table)
+        self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
+        # har jagah (0 se block_size-1) ke liye bhi ek row: model ko pata chale kaun kahan hai
+        self.position_embedding_table = nn.Embedding(block_size,n_embd)
+        # n_embd numbers ko vocab_size (65) scores mein badalta hai
+        self.lm_head = nn.Linear(n_embd,vocab_size)
 
     def forward(self, idx, targets=None):
-        logits = self.token_embedding_table(idx)
+        B, T = idx.shape   # B = batch, T = kitne characters (time)
 
-#   loss 
-        if targets is None: 
+        tok_emb = self.token_embedding_table(idx)                                # (B, T, n_embd) character ki jaankari
+        pos_emb = self.position_embedding_table(torch.arange(T,device=device))   # (T, n_embd) jagah ki jaankari
+        x = tok_emb + pos_emb                                                    # dono mila diye
+        logits = self.lm_head(x)                                                 # (B, T, vocab_size) agle character ke scores
+
+        # --- loss ---
+        # targets nahi diye (generate ke time) toh loss nahi nikalte
+        if targets is None:
             loss = None
-        else: 
-            B , T , C = logits.shape  
+        else:
+            B , T , C = logits.shape
+            # cross_entropy ko (B*T, C) shape chahiye, isliye reshape
             logits = logits.view(B*T , C)
             targets = targets.view(B*T)
-            loss = F.cross_entropy(logits , targets)
+            loss = F.cross_entropy(logits , targets)   # model ka guess kitna galat hai
 
         return logits , loss
-#   genration 
+
+    # --- generation: model se naya text banwana ---
     def generate(self , idx , max_new_tokens):
+        # idx: (B, T) abhi tak ka text (numbers mein)
         for _ in range (max_new_tokens):
-            logits , loss = self(idx)
-            logits = logits[:,-1,:]
-            probs = F.softmax(logits , dim=-1)
-            idx_next = torch.multinomial(probs,num_samples=1)
-            idx = torch.cat((idx,idx_next),dim=1)
-        return idx    
+            # sirf aakhri block_size characters do, warna position table se bahar jaayega
+            idx_cond = idx[:, -block_size:]
+            logits , loss = self(idx_cond)                     # scores nikalo
+            logits = logits[:,-1,:]                            # sirf aakhri position ke scores (B, C)
+            probs = F.softmax(logits , dim=-1)                 # scores -> probabilities
+            idx_next = torch.multinomial(probs,num_samples=1)  # probability ke hisaab se ek character chuno
+            idx = torch.cat((idx,idx_next),dim=1)              # chuna hua character text ke aage jod do
+        return idx
 
-m = BigramLanguageModel(vocab_size)
+m = BigramLanguageModel()
 logits, loss = m(xb, yb)
-print(logits.shape, loss)
+print(logits.shape, loss)   # training se pehle loss ~4.2 se 5 hona chahiye (random guess)
 
-# training
-optimizer = torch.optim.AdamW(m.parameters(), lr=1e-3)
-batch_size = 32
+# ---------------------------------------------------------------------
+# 6. Training
+# ---------------------------------------------------------------------
+# optimizer model ke numbers ko thoda thoda badalta hai taaki loss kam ho
+optimizer = torch.optim.AdamW(m.parameters(), lr=learning_rate)
 
-eval_iters = 200
 
-@torch.no_grad()
+# estimate_loss: ek batch ka loss upar-neeche hota hai, isliye eval_iters batches ka average lete hain
+@torch.no_grad()   # yahan sirf napna hai, seekhna nahi, isliye gradient nahi chahiye
 def estimate_loss():
     out = {}
-    m.eval()
+    m.eval()   # model ko test mode mein daalo
     for split in ['train', 'val']:
         losses = torch.zeros(eval_iters)
         for k in range(eval_iters):
@@ -104,43 +169,72 @@ def estimate_loss():
             logits, loss = m(X, Y)
             losses[k] = loss.item()
         out[split] = losses.mean()
-    m.train()
+    m.train()  # wapas training mode
     return out
 
-for steps in range(10000):
+for steps in range(max_iters):
+    # har 500 steps par train aur val loss print karo
     if steps % 500 == 0:
         losses = estimate_loss()
         print(f"step {steps}: train {losses['train']:.4f}, val {losses['val']:.4f}")
-    xb, yb = get_batch('train')
-    logits, loss = m(xb, yb)
-    optimizer.zero_grad(set_to_none=True)
-    loss.backward()
-    optimizer.step()
+
+    xb, yb = get_batch('train')                 # naya batch lo
+    logits, loss = m(xb, yb)                    # model chalao, loss nikalo
+    optimizer.zero_grad(set_to_none=True)       # purane gradients saaf karo
+    loss.backward()                             # har number ke liye gradient nikalo
+    optimizer.step()                            # numbers ko thoda badlo
 
 print("loss after training:", loss.item())
 
+# text generate karo: character 0 (newline) se shuru, 100 naye characters
 idx = torch.zeros((1, 1), dtype=torch.long)
 print(decode(m.generate(idx, max_new_tokens=100)[0].tolist()))
 
-# xbow : har position par uske pehle ke saare positions ka average
+# ---------------------------------------------------------------------
+# 7. Self-attention ke experiments (model ke andar abhi nahi lage)
+# ---------------------------------------------------------------------
+
+# --- Tareeka 1: xbow, for loop se ---
+# har position par: us position tak ke saare positions ka average (peeche walon ko mat dekho)
 torch.manual_seed(1337)
-B, T, C = 4, 8, 2
+B, T, C = 4, 8, 2          # 4 classes, har class mein 8 bachche, har bachche ke 2 numbers
 x = torch.randn(B, T, C)
 
 xbow = torch.zeros((B, T, C))
 for b in range(B):
     for t in range(T):
-        xprev = x[b, :t+1]              # (t+1, C)
-        xbow[b, t] = torch.mean(xprev, 0)
+        xprev = x[b, :t+1]                  # (t+1, C) is position tak ke sab
+        xbow[b, t] = torch.mean(xprev, 0)   # unka average
 
 
-# use of softmax
+# --- Tareeka 2: wahi kaam softmax + matrix multiplication se (tez) ---
+tril = torch.tril(torch.ones(T, T))                # neeche ka triangle: kaun kisko dekh sakta hai
+wei = torch.zeros((T, T))                          # abhi sab barabar important
+wei = wei.masked_fill(tril == 0, float('-inf'))    # aage wale positions ko -inf (dekhna mana)
+wei = F.softmax(wei, dim=-1)                       # -inf -> 0, baaki barabar hissa (row ka sum = 1)
+xbow3 = wei @ x                                    # xbow jaisa hi answer, par ek line mein
+
+# --- Self-attention: wei ko barabar rakhne ki jagah model se seekhwao ---
+torch.manual_seed(1337)
+B, T, C = 4, 8, 32
+x = torch.randn(B, T, C)
+
+head_size = 16
+key = nn.Linear(C, head_size, bias=False)     # "mere paas kya hai" (pehchaan)
+query = nn.Linear(C, head_size, bias=False)   # "mujhe kya chahiye" (sawal)
+k = key(x)    # (B, T, 16)
+q = query(x)  # (B, T, 16)
+
+# sawal x pehchaan = match ka score. (B,T,16) @ (B,16,T) -> (B,T,T)
+wei = q @ k.transpose(-2, -1)
+
+# mask + softmax : peeche walon ko mat dekho, phir scores ko hissa banao
 tril = torch.tril(torch.ones(T, T))
-wei = torch.zeros((T, T))
 wei = wei.masked_fill(tril == 0, float('-inf'))
-wei = F.softmax(wei, dim=-1)
-xbow3 = wei @ x
-print(torch.allclose(xbow, xbow3))
+wei = F.softmax(wei, dim=-1)    # har row ka sum 1
 
-print(x[0])
-print(xbow[0])
+# value: "agar koi mujh par dhyan de toh main kya jaankari doon"
+value = nn.Linear(C, head_size, bias=False)
+v = value(x)        # (B, T, 16)
+out = wei @ v       # (B, T, T) @ (B, T, 16) -> (B, T, 16)
+print(out.shape)
