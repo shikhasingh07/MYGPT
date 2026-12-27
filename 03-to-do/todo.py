@@ -3,11 +3,22 @@ import random
 
 # store to-do in array and take multiple
 arr = []
+import os
+
+if os.path.exists('task.txt'):          # diary hai kya?
+    with open('task.txt') as f:
+        for line in f:
+            number, kaam = line.strip().split(',', 1)
+            arr.append([int(number), kaam])
+    print(arr)
 
 while True:
     # add
     user_input = input('type something...')
     if user_input == 'done':
+        with open('task.txt' , 'w') as f:
+            for i in arr:
+                f.write(str(i[0]) +',' + i[1]+'\n')
         break
     # edit 
     if user_input == 'edit':
