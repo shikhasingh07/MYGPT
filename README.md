@@ -23,8 +23,11 @@ Tiny Shakespeare dataset par character-level GPT.
 - Bigram Language Model (PyTorch)
 - Loss, training loop, text generation
 - `estimate_loss` (train aur val loss)
+- Self-attention (Head), multi-head attention
+- Feed-forward, residual connection, LayerNorm, dropout
+- Transformer block (`n_layer` blocks ek ke upar ek)
 
-**Aage:** self-attention, multi-head attention, transformer block.
+**Colab (GPU par bade settings ke saath chalane ke liye):** [MYGPT Colab notebook](https://colab.research.google.com/drive/1UFJDYla6yJ5FKYTHF6ULbRDI9xUO-GB4#scrollTo=_0dx9wtgvxUB)
 
 Notes: [MYGPT/notes.md](MYGPT/notes.md)
 

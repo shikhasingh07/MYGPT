@@ -19,14 +19,16 @@ from torch.nn import functional as F
 # ---------------------------------------------------------------------
 # 1. Settings (hyperparameters) : ek hi jagah, yahin se badlo
 # ---------------------------------------------------------------------
-batch_size = 32       # ek saath kitne alag-alag tukde (sequences) train karne hain
-block_size = 8        # context length: model max kitne pichhle characters dekh sakta hai
-max_iters = 10000     # training ke kitne steps
-eval_iters = 300      # loss napne ke liye kitne batches ka average lena hai
+batch_size = 32      # ek saath kitne alag-alag tukde (sequences) train karne hain
+block_size = 32       # context length: model max kitne pichhle characters dekh sakta hai
+max_iters = 3000      # training ke kitne steps
 learning_rate = 1e-3  # model ke numbers ek step mein kitna badlein
 device = 'cuda' if torch.cuda.is_available() else 'cpu'   # GPU ho toh GPU, warna CPU
-n_embd=32             # har character ke liye kitne numbers (embedding size)
-
+eval_iters = 200      # loss napne ke liye kitne batches ka average lena hai
+n_embd = 64            # har character ke liye kitne numbers (embedding size)
+n_head = 4             # attention ke kitne heads (n_embd / n_head = har head ka size)
+n_layer = 3            # kitne transformer blocks ek ke upar ek
+dropout = 0.2         # training mein 20% numbers randomly 0 kar do (ratta maarne se rokta hai)
 # ---------------------------------------------------------------------
 # 2. Data load karna
 # ---------------------------------------------------------------------
@@ -89,18 +91,76 @@ def get_batch(split):
     x = torch.stack([data[i:i + block_size] for i in ix])
     # y: wahi tukde ek position aage (target = agla character)
     y = torch.stack([data[i+1:i+block_size+1] for i in ix])
+    x, y = x.to(device), y.to(device)   # GPU par bhejo (CPU par kuch nahi badalta)
     return x, y   # dono ka shape (batch_size, block_size)
 
 xb , yb = get_batch('train')
-
-print(xb.shape, yb.shape)
-print(xb)
-print(yb)
-
-
 # ---------------------------------------------------------------------
 # 5. Model
 # ---------------------------------------------------------------------
+class Head(nn.Module):
+    """ Self-attention ka ek head: key, query, value """
+
+    def __init__(self, head_size):
+        super().__init__()
+        self.key  = nn.Linear(n_embd , head_size , bias=False)     # pehchaan
+        self.query  = nn.Linear(n_embd , head_size , bias=False)   # sawal
+        self.value  = nn.Linear(n_embd , head_size , bias=False)   # jaankari
+        # tril fix hai (seekhta nahi), isliye register_buffer
+        self.register_buffer('tril' , torch.tril(torch.ones(block_size , block_size)))
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        B, T, C = x.shape
+        k = self.key(x)      # (B, T, head_size)
+        q = self.query(x)    # (B, T, head_size)
+        # sawal x pehchaan = match ka score. (B,T,hs) @ (B,hs,T) -> (B,T,T)
+        wei = q @ k.transpose(-2, -1) * k.shape[-1]**-0.5   # **-0.5: scores ko bahut bade hone se rokta hai
+        wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf'))   # peeche walon ko mat dekho
+        wei = F.softmax(wei, dim=-1)    # scores -> hissa (row ka sum 1)
+        wei = self.dropout(wei)         # dhyan ke kuch hisse randomly band
+        v = self.value(x)    # (B, T, head_size)
+        out = wei @ v        # (B, T, head_size)
+        return out
+
+
+class MultiHeadAttention(nn.Module):
+      def __init__(self, num_heads, head_size):
+          super().__init__()
+          self.heads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
+          self.proj = nn.Linear(n_embd , n_embd)
+          self.dropout = nn.Dropout(dropout)
+      def forward(self , x): 
+          out = torch.cat([h(x) for h in self.heads] , dim=-1)
+          out = self.dropout(self.proj(out))
+          return out
+
+class FeedForward(nn.Module):
+
+    def __init__(self,n_embd):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(n_embd, 4 * n_embd),nn.ReLU() , nn.Linear( 4 * n_embd,n_embd) , nn.Dropout(dropout))
+
+    def forward(self , x):
+        return self.net(x)
+
+class Block(nn.Module):
+    """ Transformer block: pehle characters baat karte hain (attention), phir akele sochte hain (feed-forward) """
+
+    def __init__(self, n_embd, n_head):
+        super().__init__()
+        head_size = n_embd // n_head                      # jaise 384 // 6 = 64
+        self.sa = MultiHeadAttention(n_head, head_size)   # baat-cheet (communication)
+        self.ffwd = FeedForward(n_embd)                   # akele sochna (computation)
+        self.ln1 = nn.LayerNorm(n_embd)
+        self.ln2 = nn.LayerNorm(n_embd)
+
+    def forward(self, x):
+        x = x + self.sa(self.ln1(x))     # residual: purana x + attention ka jawab (pehle LayerNorm)
+        x = x + self.ffwd(self.ln2(x))   # residual: purana x + feed-forward ka jawab (pehle LayerNorm)
+        return x
+
+
 class BigramLanguageModel(nn.Module):
 
     def __init__(self):
@@ -109,6 +169,8 @@ class BigramLanguageModel(nn.Module):
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
         # har jagah (0 se block_size-1) ke liye bhi ek row: model ko pata chale kaun kahan hai
         self.position_embedding_table = nn.Embedding(block_size,n_embd)
+        # n_layer blocks ek ke baad ek, aakhir mein final LayerNorm
+        self.blocks = nn.Sequential(*[Block(n_embd, n_head=n_head) for _ in range(n_layer)], nn.LayerNorm(n_embd))
         # n_embd numbers ko vocab_size (65) scores mein badalta hai
         self.lm_head = nn.Linear(n_embd,vocab_size)
 
@@ -118,6 +180,7 @@ class BigramLanguageModel(nn.Module):
         tok_emb = self.token_embedding_table(idx)                                # (B, T, n_embd) character ki jaankari
         pos_emb = self.position_embedding_table(torch.arange(T,device=device))   # (T, n_embd) jagah ki jaankari
         x = tok_emb + pos_emb                                                    # dono mila diye
+        x = self.blocks(x)      # n_layer transformer blocks (attention + feed-forward)
         logits = self.lm_head(x)                                                 # (B, T, vocab_size) agle character ke scores
 
         # --- loss ---
@@ -146,9 +209,8 @@ class BigramLanguageModel(nn.Module):
             idx = torch.cat((idx,idx_next),dim=1)              # chuna hua character text ke aage jod do
         return idx
 
-m = BigramLanguageModel()
+m = BigramLanguageModel().to(device)   # model ko GPU/CPU par bhejo
 logits, loss = m(xb, yb)
-print(logits.shape, loss)   # training se pehle loss ~4.2 se 5 hona chahiye (random guess)
 
 # ---------------------------------------------------------------------
 # 6. Training
@@ -184,11 +246,11 @@ for steps in range(max_iters):
     loss.backward()                             # har number ke liye gradient nikalo
     optimizer.step()                            # numbers ko thoda badlo
 
-print("loss after training:", loss.item())
+print("loss after training:", loss.item())   # aakhri batch ka loss
 
-# text generate karo: character 0 (newline) se shuru, 100 naye characters
-idx = torch.zeros((1, 1), dtype=torch.long)
-print(decode(m.generate(idx, max_new_tokens=100)[0].tolist()))
+# text generate karo: character 0 (newline) se shuru, 500 naye characters
+idx = torch.zeros((1, 1), dtype=torch.long, device=device)
+print(decode(m.generate(idx, max_new_tokens=500)[0].tolist()))
 
 # ---------------------------------------------------------------------
 # 7. Self-attention ke experiments (model ke andar abhi nahi lage)
